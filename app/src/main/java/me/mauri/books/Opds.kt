@@ -26,8 +26,21 @@ val BUILT_IN_CATALOGS = listOf(
     Catalog("Standard Ebooks: new releases", "https://standardebooks.org/feeds/atom/new-releases", builtIn = true),
 )
 
-/** Formats the reader opens, best first. */
-private val READABLE = listOf("application/epub+zip", "application/pdf", "application/x-fictionbook+xml", "text/html", "text/plain")
+/** Formats the reader opens, best first, with the file extension each is saved under. */
+private val READABLE = linkedMapOf(
+    "application/epub+zip" to "epub", "application/pdf" to "pdf",
+    "application/x-mobi8-ebook" to "azw3", "application/vnd.amazon.ebook" to "azw3", "application/x-mobipocket-ebook" to "mobi",
+    "application/x-fictionbook+xml" to "fb2", "application/x-zip-compressed-fb2" to "fb2.zip",
+    "application/vnd.comicbook+zip" to "cbz", "application/x-cbz" to "cbz", "application/vnd.comicbook-rar" to "cbr", "application/x-cbr" to "cbr",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document" to "docx", "application/vnd.oasis.opendocument.text" to "odt",
+    "application/rtf" to "rtf", "text/rtf" to "rtf", "application/msword" to "doc",
+    "text/html" to "html", "application/xhtml+xml" to "html", "text/plain" to "txt",
+)
+/** Extensions the reader opens, for links served with a generic type (application/octet-stream). */
+private val READABLE_EXT = listOf("epub", "pdf", "azw3", "azw", "mobi", "prc", "fb2", "cbz", "cbr", "docx", "odt", "rtf", "doc", "html", "htm", "txt")
+
+internal fun extOf(d: Download): String? = READABLE[d.type]
+    ?: d.url.substringBefore('?').substringAfterLast('/').lowercase().let { f -> READABLE_EXT.firstOrNull { f.endsWith(".$it") } }
 
 /** Blocking OPDS 1.2 (Atom) + 2.0 (JSON) client. Call from Dispatchers.IO. */
 class Opds(private val cache: File) {
@@ -174,13 +187,13 @@ class Opds(private val cache: File) {
         return BitmapFactory.decodeFile(f.path)
     }
 
-    /** The best format the reader can open: EPUB (with images if offered), then PDF, FB2, HTML, text. */
-    fun best(e: Entry): Download? = READABLE.firstNotNullOfOrNull { t ->
-        e.downloads.filter { it.type == t }.let { d -> d.firstOrNull { "no images" !in it.title.lowercase() } ?: d.firstOrNull() }
-    }
+    /** The best format the reader can open: EPUB (with images if offered), then PDF, Kindle, FB2, comics, Office, HTML, text. */
+    fun best(e: Entry): Download? = READABLE.values.distinct().firstNotNullOfOrNull { x ->
+        e.downloads.filter { extOf(it) == x }.let { d -> d.firstOrNull { "no images" !in it.title.lowercase() } ?: d.firstOrNull() }
+    } ?: e.downloads.firstOrNull { extOf(it) != null }
 
     fun download(d: Download, cat: Catalog, title: String, dir: File): File {
-        val ext = when (d.type) { "application/epub+zip" -> "epub"; "application/pdf" -> "pdf"; "application/x-fictionbook+xml" -> "fb2"; "text/html" -> "html"; else -> "txt" }
+        val ext = extOf(d) ?: "txt"
         val safe = title.replace(Regex("[^\\p{L}\\p{N} ._-]"), "").trim().take(80).ifEmpty { "book" }
         val f = File(dir, "$safe.$ext")
         dir.mkdirs()

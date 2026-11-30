@@ -178,7 +178,7 @@ fun OnlineScreen(
             },
             confirmButton = {
                 if (best != null) TextButton(onClick = { selected = null; get(e, best) { onRead(it, e.title) } }) {
-                    Text(t("Read", "Leer") + " (${best.type.substringAfter('/').substringBefore('+').uppercase()})")
+                    Text(t("Read", "Leer") + " (${extOf(best)?.uppercase()})")
                 }
             },
             dismissButton = {

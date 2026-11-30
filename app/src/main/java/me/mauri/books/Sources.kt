@@ -14,6 +14,7 @@ import android.os.ParcelFileDescriptor
 import android.text.Html
 import android.text.Layout
 import android.text.SpannableStringBuilder
+import android.text.Spannable
 import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -68,7 +69,7 @@ class PdfSource(file: File) : PageSource {
 }
 
 /** Reflowable text (EPUB, DOCX, ODT, FB2, HTML, TXT) paginated with StaticLayout. Chapters start on a new page. */
-class TextSource(private val text: CharSequence, private val chapters: IntArray) : PageSource {
+class TextSource(internal val text: CharSequence, internal val chapters: IntArray) : PageSource {
     override val aspect: Float? = null
     override fun close() {}
 
@@ -156,38 +157,57 @@ fun openSource(file: File, name: String): Pair<PageSource, String?> {
     val head = ByteArray(68).also { b -> file.inputStream().use { it.read(b) } }
     fun starts(vararg b: Int) = b.indices.all { head[it] == b[it].toByte() }
     val ext = name.substringAfterLast('.', "").lowercase()
+    val palm = String(head, 60, 8, Charsets.ISO_8859_1)
     return when {
         starts(0x25, 0x50, 0x44, 0x46) -> PdfSource(file) to null // %PDF
-        starts(0x50, 0x4B) -> ZipFile(file).use { z -> // PK: zip-based formats
+        starts(0x50, 0x4B) -> { // PK: zip-based formats
+            val z = ZipFile(file)
+            val fb2 = z.entries().asSequence().firstOrNull { it.name.endsWith(".fb2", true) }
             when {
-                z.getEntry("META-INF/container.xml") != null -> epub(z)
-                z.getEntry("word/document.xml") != null -> TextSource(xmlParagraphs(z.text("word/document.xml")), IntArray(0)) to null
-                z.getEntry("content.xml") != null -> TextSource(xmlParagraphs(z.text("content.xml")), IntArray(0)) to null
-                else -> throw Unsupported(t("This zip file is not a book (EPUB, DOCX or ODT).", "Este archivo zip no es un libro (EPUB, DOCX u ODT)."))
+                z.getEntry("META-INF/container.xml") != null -> z.use { epub(it) }
+                z.getEntry("word/document.xml") != null -> z.use { TextSource(xmlParagraphs(it.text("word/document.xml")), IntArray(0)) to null }
+                z.getEntry("content.xml") != null -> z.use { TextSource(xmlParagraphs(it.text("content.xml")), IntArray(0)) to null }
+                fb2 != null -> z.use { fb2(xmlText(it.getInputStream(fb2).use { s -> s.readBytes() })) } // .fb2.zip
+                else -> cbz(z) to null // comic (CBZ): pictures in a zip
             }
         }
-        starts(0xD0, 0xCF, 0x11, 0xE0) -> throw Unsupported(t("Old Word .doc files can't be read here. Upload it to Paperless (it converts it to PDF) or save it as .docx.", "Los archivos .doc antiguos de Word no se pueden leer aquí. Súbelo a Paperless (lo convierte a PDF) o guárdalo como .docx."))
-        String(head, 60, 8, Charsets.ISO_8859_1) == "BOOKMOBI" || ext in setOf("mobi", "azw", "azw3", "kfx") ->
-            throw Unsupported(t("Kindle formats (MOBI/AZW) can't be read here. Convert them to EPUB with Calibre.", "Los formatos de Kindle (MOBI/AZW) no se pueden leer aquí. Conviértelos a EPUB con Calibre."))
+        starts(0x52, 0x61, 0x72, 0x21) -> cbr(file) to null // Rar!: comic (CBR)
+        starts(0xD0, 0xCF, 0x11, 0xE0) -> TextSource(docText(file), IntArray(0)) to null // old Word .doc
+        palm == "BOOKMOBI" || palm == "TEXtREAd" -> mobi(file)
+        ext in setOf("mobi", "azw", "azw3", "prc", "pdb") -> mobi(file)
+        ext == "kfx" -> throw Unsupported(t("KFX is Amazon's locked format. Download the book as AZW3 or EPUB instead.", "KFX es el formato cerrado de Amazon. Descarga el libro en AZW3 o EPUB."))
+        String(head, 0, 8, Charsets.ISO_8859_1) == "AT&TFORM" -> throw Unsupported(t("DjVu books can't be shown here yet. Convert it to PDF (for example with djvu2pdf) and open that.", "Los libros DjVu aún no se pueden mostrar aquí. Conviértelo a PDF (por ejemplo con djvu2pdf) y abre ese."))
+        starts(0x37, 0x7A, 0xBC, 0xAF) -> throw Unsupported(t("7-Zip comics (CB7) can't be opened. Repack it as CBZ.", "Los cómics 7-Zip (CB7) no se pueden abrir. Vuelve a empaquetarlo como CBZ."))
+        String(head, 0, 5, Charsets.ISO_8859_1) == "{\\rtf" -> TextSource(rtfText(file.readText(Charsets.ISO_8859_1)), IntArray(0)) to null
         else -> {
-            val s = file.readText()
+            val s = xmlText(file.readBytes())
             when {
-                ext == "fb2" || "<FictionBook" in s.take(2000) -> TextSource(html(s), IntArray(0)) to Regex("<book-title>([^<]+)").find(s)?.groupValues?.get(1)
+                ext == "fb2" || "<FictionBook" in s.take(2000) -> fb2(s)
                 ext in setOf("htm", "html", "xhtml") || s.trimStart().startsWith("<") -> TextSource(html(s), IntArray(0)) to null
-                ext in setOf("rtf") -> throw Unsupported(t("RTF can't be read here. Save it as .docx or PDF.", "Los RTF no se pueden leer aquí. Guárdalo como .docx o PDF."))
                 else -> TextSource(s, IntArray(0)) to null
             }
         }
     }
 }
 
+private fun fb2(s: String) = TextSource(html(s), IntArray(0)) to Regex("<book-title>([^<]+)").find(s)?.groupValues?.get(1)
+
+/** XML text in the encoding its header declares (FB2 is often windows-1251). */
+private fun xmlText(b: ByteArray): String {
+    val enc = Regex("encoding=[\"']([\\w-]+)").find(String(b, 0, minOf(200, b.size), Charsets.ISO_8859_1))?.groupValues?.get(1)
+    return String(b, enc?.let { runCatching { charset(it) }.getOrNull() } ?: Charsets.UTF_8)
+}
+
 private fun ZipFile.text(path: String) = getInputStream(getEntry(path) ?: throw IOException(t("Missing ", "Falta ") + path)).bufferedReader().readText()
 private fun ZipFile.bytes(path: String) = getEntry(path)?.let { e -> getInputStream(e).use { it.readBytes() } }
 
-private fun html(s: String, img: Html.ImageGetter? = null): Spanned {
+internal fun html(s: String, img: Html.ImageGetter? = null): Spanned {
     val body = Regex("<body[^>]*>(.*)</body>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)).find(s)?.groupValues?.get(1) ?: s
     val clean = body.replace(Regex("<(style|script)[^>]*>.*?</\\1>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)), "")
-    return Html.fromHtml(clean, Html.FROM_HTML_MODE_LEGACY, img, null)
+    // no blue quote bars: Android's parser lets some blockquotes (poems) run on over whole chapters
+    return (Html.fromHtml(clean, Html.FROM_HTML_MODE_LEGACY, img, null) as Spannable).apply {
+        getSpans(0, length, android.text.style.QuoteSpan::class.java).forEach { removeSpan(it) }
+    }
 }
 
 private fun attr(tag: String, name: String) = Regex("\\b$name\\s*=\\s*[\"']([^\"']*)[\"']").find(tag)?.groupValues?.get(1)

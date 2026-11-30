@@ -16,9 +16,16 @@ Android book reader (phones and tablets) for Paperless-ngx and local files. Blac
 | Format | How |
 |---|---|
 | PDF | Android PdfRenderer, original page shape |
-| EPUB, DOCX, ODT, FB2, HTML, TXT | reflowed into book pages (serif, hyphenated, chapters start on a new page, EPUB images included) |
-| Paperless documents (any type) | the archived PDF Paperless makes, so Office files (.doc too) open as PDF |
-| Old .doc, MOBI/AZW, RTF (local files) | not readable in-app. Upload them to Paperless (it converts Office files to PDF), or convert with Calibre |
+| EPUB, DOCX, ODT, FB2 (also .fb2.zip), HTML, TXT | reflowed into book pages (serif, hyphenated, chapters start on a new page, EPUB images included) |
+| Kindle: MOBI, AZW, AZW3 (KF8), PRC, Palm .pdb | unpacked from the Palm database (PalmDOC compression), with pictures and chapters, reflowed like EPUB |
+| RTF | text and paragraphs (formatting, fonts and field codes dropped) |
+| Word 97–2003 .doc | the document's main text, read from its piece table (fields show their result, not their code) |
+| Comics: CBZ, CBR | one picture per page, whole and in real colours (also at night), in natural page order (page2 before page10) |
+| Paperless documents (any type) | the archived PDF Paperless makes, so Office files open as PDF |
+
+Not readable, with a clear message: DRM-locked Kindle books, KFX (Amazon's locked format; get AZW3 or EPUB), Kindle books with Huffman compression, DjVu (convert to PDF), RAR5 and 7-Zip comics (repack as CBZ), Word 6/95 and password-protected .doc.
+
+Online libraries offer whichever of these formats they have (EPUB first, then PDF, Kindle, FB2, comics, Office, HTML, text), also when a library sends files with a generic type and only the file name says what they are.
 
 ## Install
 
@@ -70,10 +77,15 @@ New text goes through `t("English", "Español")` in `Lang.kt`.
 
 `tools/mock_paperless.py` is a read-only fake Paperless API: 130 books under a `Libros` tag, thumbnails, PDF download. From a folder holding `book.pdf` and `thumb.png`, run `python tools/mock_paperless.py` (add `--cf` to emulate Cloudflare Access with a fake email-code page; set `CF_OK=other` to simulate an expired session). In the emulator app use away address `http://10.0.2.2:8765`, an unreachable home address, and sign in as `reader` / `pw` (or paste token `test-token`).
 
+## Testing formats
+
+`app/src/androidTest/.../FormatsTest.kt` opens one sample of every format and checks text, title, chapters, pictures and comic page order. Put the samples in a folder and push it (the test skips missing files): `adb push <folder> /data/local/tmp/fmt`, then `adb shell chmod 644 '/data/local/tmp/fmt/*'` and run `adb shell am instrument -w -e class me.mauri.books.FormatsTest me.mauri.paperlessbooks.test/androidx.test.runner.AndroidJUnitRunner`. Samples used: `alice.azw3` (Standard Ebooks), `SampleDoc.doc`, `Bug47286.doc`, `rasp.doc`, `test-fields.doc`, `word95err.doc` and `biosketch.doc` (Apache POI test data), plus `test.mobi`, `test.rtf`, `test.fb2.zip`, `test.cbz` made by `python tools/make_format_samples.py <folder>` (needs Pillow; it also writes `cbr_src/`), `test.cbr` (RAR4) by `python tools/make_rar4_comic.py <folder>/cbr_src <folder>/test.cbr`, and `test5.cbr` (RAR5) from WinRAR.
+
 ## Code map
 
 - `BookView.kt`: spread/single layout, gestures, page-curl renderer (fold reflection with crease and cast shadows)
-- `Sources.kt`: PDF / EPUB / DOCX / ODT / FB2 / HTML / TXT page sources, PDF export
+- `Sources.kt`: PDF / EPUB / DOCX / ODT / FB2 / HTML / TXT page sources, format detection (`openSource`), PDF export
+- `Formats.kt`: Kindle/Palm (MOBI, AZW3), comics (CBZ, CBR), RTF and Word .doc readers
 - `Paperless.kt`: REST client (`/api/token/`, `/api/tags/`, `/api/documents/`, `/thumb/`, `/download/`, `post_document`), home-first address, Cloudflare login signal
 - `Opds.kt` + `OnlineScreen.kt`: online libraries (OPDS 1.2/2.0 browse, search, download)
 - `Store.kt`: encrypted settings, reading positions, pins, local file list
